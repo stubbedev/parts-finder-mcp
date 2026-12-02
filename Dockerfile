@@ -13,7 +13,7 @@ ARG VERSION=dev TARGETOS TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /parts-finder .
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 # ca-certificates: https everywhere. The obscura renderer is auto-downloaded
 # to ~/.cache on first bot-walled fetch (~220MB unpacked); mount /root/.cache
 # to keep it across container restarts.
