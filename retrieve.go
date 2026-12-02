@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"codeberg.org/readeck/go-readability/v2"
 	"github.com/PuerkitoBio/goquery"
-	readability "github.com/go-shiori/go-readability"
 	"github.com/ledongthuc/pdf"
 	"golang.org/x/net/html/charset"
 )
@@ -1032,11 +1032,17 @@ func extractHTML(buf []byte, rawURL, contentType string) (title, text string, er
 	if err != nil {
 		return "", "", err
 	}
-	text = art.TextContent
+	if art.Node != nil {
+		var b strings.Builder
+		if err := art.RenderText(&b); err != nil {
+			return "", "", fmt.Errorf("render readable text of %s: %w", rawURL, err)
+		}
+		text = b.String()
+	}
 	if tables := extractTables(bytes.NewReader(buf)); tables != "" {
 		text += "\n\n## Tables\n\n" + tables
 	}
-	return art.Title, collapseWS(text), nil
+	return art.Title(), collapseWS(text), nil
 }
 
 // collapseWS squeezes the whitespace readability leaves behind — runs of

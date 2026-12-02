@@ -19,8 +19,8 @@
         # hashes the resulting vendor tree; `vendorHash` pins that
         # hash so the sandboxed build is reproducible. Kept in sync
         # with go.sum by `just sync-flake` (and CI auto-bump).
-        # go-sum: 72eead1c8695697ca193be31419eb8c08f39f218e10fb60f92b473f6580f7b47
-        vendorHash = "sha256-Zf3cuIrCC9W83LaPL7cYTaqhDIMoEmAq1Kn6YkWLeOk=";
+        # go-sum: 76f39ed13fd69b66c8a9a898f3e4023f2910bb9d4c63af8029362b909ec5f4bc
+        vendorHash = "sha256-qlHy4LkNoaKIOLhHotH+FTk0sK9B/8nOR2zMf28Um1I=";
         # Unit tests hit the network-free paths only, but keep the
         # sandbox check fast and deterministic: vet+tests run in CI.
         doCheck = false;
