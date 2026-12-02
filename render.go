@@ -21,9 +21,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/remote"
 )
 
 // Zero-config headless rendering, backed by obscura — a Rust CDP browser with
@@ -562,7 +564,7 @@ func renderHTML(ctx context.Context, rawURL string) (html, title, text string, e
 	// Budget covers navigation + hydration polling + one challenge attempt.
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	allocCtx, cancelAlloc := chromedp.NewRemoteAllocator(ctx, ws)
+	allocCtx, cancelAlloc := remote.NewAllocator(ctx, ws)
 	defer cancelAlloc()
 	// obscura auto-attaches its own CDP session on top of the one chromedp
 	// opens, and chromedp logs "executor for … doesn't exist" for every event
@@ -572,7 +574,7 @@ func renderHTML(ctx context.Context, rawURL string) (html, title, text string, e
 	defer cancelTab()
 
 	// network.Enable lets us read the cookie store afterwards (below).
-	if err := chromedp.Run(tabCtx, network.Enable(), navigate(rawURL)); err != nil {
+	if err := chromedp.Do(tabCtx, enableNetwork(), navigate(rawURL)); err != nil {
 		return "", "", "", fmt.Errorf("render %s: %w", rawURL, err)
 	}
 	html, err = waitStableHTML(tabCtx, 10*time.Second)
@@ -606,24 +608,37 @@ func renderHTML(ctx context.Context, rawURL string) (html, title, text string, e
 // only, so chromedp.Navigate waits out the whole budget on a page that has
 // long since loaded. waitStableHTML is the load wait here, and it polls the
 // DOM itself.
-func navigate(rawURL string) chromedp.ActionFunc {
-	return func(ctx context.Context) error {
-		_, _, errText, _, err := page.Navigate(rawURL).Do(ctx)
+func navigate(rawURL string) chromedp.Action[chromedp.Void] {
+	return chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+		res, err := cdp.Call(ctx, t, page.Navigate, page.NavigateParams{URL: rawURL})
 		if err != nil {
 			return err
 		}
-		if errText != "" {
-			return fmt.Errorf("page load error %s", errText)
+		if res.ErrorText != "" {
+			return fmt.Errorf("page load error %s", res.ErrorText)
 		}
 		return nil
-	}
+	})
 }
 
-// outerHTML reads the live DOM through Runtime.evaluate. chromedp's OuterHTML
+func enableNetwork() chromedp.Action[chromedp.Void] {
+	return chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+		_, err := cdp.Call(ctx, t, network.Enable, network.EnableParams{})
+		return err
+	})
+}
+
+// outerHTMLAfter reads the live DOM through Runtime.evaluate. chromedp's OuterHTML
 // goes through its DOM-node query layer, which needs DOM events obscura
-// doesn't emit; one evaluate is both portable and cheaper.
-func outerHTML(html *string) chromedp.Action {
-	return chromedp.Evaluate("document.documentElement.outerHTML", html)
+// doesn't emit; one evaluate is both portable and cheaper. The pause before
+// it gives delayed hydration time to land.
+func outerHTMLAfter(pause time.Duration) chromedp.Action[string] {
+	return func(ctx context.Context, t *chromedp.Target) (string, error) {
+		if _, err := chromedp.Sleep(pause)(ctx, t); err != nil {
+			return "", err
+		}
+		return chromedp.Evaluate[string]("document.documentElement.outerHTML")(ctx, t)
+	}
 }
 
 // logRenderError forwards chromedp's internal errors to stderr, minus the
@@ -646,18 +661,16 @@ func harvestRenderCookies(tabCtx context.Context, rawURL string) {
 	if err != nil || httpClient.Jar == nil {
 		return
 	}
-	var cookies []*network.Cookie
 	cctx, cancel := context.WithTimeout(tabCtx, 3*time.Second)
 	defer cancel()
-	if err := chromedp.Run(cctx, chromedp.ActionFunc(func(ctx context.Context) error {
-		var e error
-		cookies, e = network.GetCookies().Do(ctx)
-		return e
-	})); err != nil || len(cookies) == 0 {
+	res, err := chromedp.Run(cctx, func(ctx context.Context, t *chromedp.Target) (network.GetCookiesResult, error) {
+		return cdp.Call(ctx, t, network.GetCookies, network.GetCookiesParams{})
+	})
+	if err != nil || len(res.Cookies) == 0 {
 		return
 	}
-	var jarCookies []*http.Cookie
-	for _, c := range cookies {
+	jarCookies := make([]*http.Cookie, 0, len(res.Cookies))
+	for _, c := range res.Cookies {
 		jarCookies = append(jarCookies, &http.Cookie{
 			Name: c.Name, Value: c.Value, Path: c.Path, Domain: c.Domain,
 			Secure: c.Secure, HttpOnly: c.HTTPOnly,
@@ -673,13 +686,10 @@ func harvestRenderCookies(tabCtx context.Context, rawURL string) {
 // budget runs out mid-hydration; the thin-text flags catch a still-empty one.
 func waitStableHTML(tabCtx context.Context, budget time.Duration) (string, error) {
 	deadline := time.Now().Add(budget)
-	var html string
 	last := -1
 	for {
-		if err := chromedp.Run(tabCtx,
-			chromedp.Sleep(1200*time.Millisecond),
-			outerHTML(&html),
-		); err != nil {
+		html, err := chromedp.Run(tabCtx, outerHTMLAfter(1200*time.Millisecond))
+		if err != nil {
 			return "", err
 		}
 		if len(html) == last { // two consecutive identical sizes = settled
@@ -709,20 +719,17 @@ func tryClearBotWall(tabCtx context.Context, rawURL string) (html string, ok boo
 		// A JS click, not chromedp.Click: the DOM-query path needs events
 		// obscura doesn't emit, and a missing selector must be a no-op here,
 		// not a wait.
-		var clicked bool
-		_ = chromedp.Run(cctx, chromedp.Evaluate(
-			`(() => { const el = document.querySelector(`+strconv.Quote(sel)+`); if (!el) return false; el.click(); return true; })()`,
-			&clicked))
+		_, _ = chromedp.Run(cctx, chromedp.Evaluate[bool](
+			`(() => { const el = document.querySelector(`+strconv.Quote(sel)+`); if (!el) return false; el.click(); return true; })()`))
 		cancel()
 	}
 	// Challenges also clear on their own once their JS finishes — poll either
 	// way, bounded.
 	deadline := time.Now().Add(12 * time.Second)
 	for time.Now().Before(deadline) {
-		if err := chromedp.Run(tabCtx,
-			chromedp.Sleep(2*time.Second),
-			outerHTML(&html),
-		); err != nil {
+		var err error
+		html, err = chromedp.Run(tabCtx, outerHTMLAfter(2*time.Second))
+		if err != nil {
 			return "", false
 		}
 		if t, x, err := extractHTML([]byte(html), rawURL, ""); err == nil &&

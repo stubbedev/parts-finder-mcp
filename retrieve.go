@@ -923,7 +923,7 @@ func fetchContent(ctx context.Context, rawURL string) (Fetched, error) {
 	if resp.StatusCode != http.StatusOK {
 		return Fetched{}, fmt.Errorf("fetch %s: %s", rawURL, resp.Status)
 	}
-	f, err := extractResponse(resp, rawURL)
+	f, err := extractResponse(ctx, resp, rawURL)
 	if err != nil {
 		return f, err
 	}
@@ -947,7 +947,7 @@ func isPDFURL(u string) bool { return strings.HasSuffix(strings.ToLower(u), ".pd
 // extractResponse turns a 200 response into Fetched: PDF sniffing (content-type,
 // URL suffix, AND payload magic bytes — spec sheets are often mislabeled) then
 // HTML extraction, carrying HTTP validators for later revalidation.
-func extractResponse(resp *http.Response, rawURL string) (Fetched, error) {
+func extractResponse(ctx context.Context, resp *http.Response, rawURL string) (Fetched, error) {
 	f := Fetched{ETag: resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified")}
 	br := bufio.NewReader(resp.Body)
 	ct := resp.Header.Get("Content-Type")
@@ -967,7 +967,7 @@ func extractResponse(resp *http.Response, rawURL string) (Fetched, error) {
 		// Scanned/image-only PDF (no usable text layer) — or a text extraction
 		// failure: fall back to page images so vision can OCR the datasheet.
 		if perr != nil || len(strings.Fields(x)) < scannedWordThreshold || len(strings.TrimSpace(x)) < scannedTextThreshold {
-			if imgs, total := pdfPageImages(raw, 5); len(imgs) > 0 {
+			if imgs, total := pdfPageImages(ctx, raw, 5); len(imgs) > 0 {
 				f.Images, f.ImageTotal = imgs, total
 			} else if perr != nil {
 				// No text layer AND no images — an empty success here would
@@ -1009,7 +1009,7 @@ func revalidate(ctx context.Context, rawURL, etag, lastMod string) (f Fetched, n
 	if resp.StatusCode != http.StatusOK {
 		return Fetched{}, false, fmt.Errorf("revalidate %s: %s", rawURL, resp.Status)
 	}
-	f, err = extractResponse(resp, rawURL)
+	f, err = extractResponse(ctx, resp, rawURL)
 	return f, false, err
 }
 

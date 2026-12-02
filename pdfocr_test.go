@@ -27,11 +27,11 @@ func TestPDFPageImages(t *testing.T) {
 	}
 
 	var pdf bytes.Buffer
-	if err := api.ImportImages(nil, &pdf, []io.Reader{bytes.NewReader(jbuf.Bytes())}, pdfcpu.DefaultImportConfig(), nil); err != nil {
+	if err := api.ImportImages(t.Context(), nil, &pdf, []io.Reader{bytes.NewReader(jbuf.Bytes())}, pdfcpu.DefaultImportConfig(), nil); err != nil {
 		t.Fatalf("build image pdf: %v", err)
 	}
 
-	imgs, total := pdfPageImages(pdf.Bytes(), 5)
+	imgs, total := pdfPageImages(t.Context(), pdf.Bytes(), 5)
 	if len(imgs) == 0 {
 		t.Fatal("expected at least one page image from a scanned PDF")
 	}

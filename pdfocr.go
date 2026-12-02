@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"sort"
 
@@ -30,12 +32,14 @@ const (
 // binaries) so a scanned datasheet with no text layer can still be read by
 // vision. Returns the largest `max` images, optimized, plus the total number
 // of candidate page images so dropped pages are never silent. Best-effort:
-// any error yields nil and the caller keeps whatever text it had.
-func pdfPageImages(data []byte, max int) ([]DocImage, int) {
+// skipped unsupported resources keep the rest, any other error yields nil
+// and the caller keeps whatever text it had.
+func pdfPageImages(ctx context.Context, data []byte, max int) ([]DocImage, int) {
 	conf := model.NewDefaultConfiguration()
 	conf.ValidationMode = model.ValidationRelaxed
-	pages, err := api.ExtractImagesRaw(bytes.NewReader(data), nil, conf)
-	if err != nil {
+	pages, err := api.ExtractImagesRaw(ctx, bytes.NewReader(data), nil, conf)
+	var unsupported *api.UnsupportedResourceError
+	if err != nil && !errors.As(err, &unsupported) {
 		return nil, 0
 	}
 	type cand struct {
